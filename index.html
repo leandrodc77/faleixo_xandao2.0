@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Duelo das Sinapses — Faleiro x Xandão</title>
+  <style>
+    :root{ --bg:#0b0f14; --fg:#e5f2ff; --accent:#7ee787; --accent2:#ff9e64; --danger:#ff6b6b; }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{ margin:0; background:#0b0f14; color:var(--fg); font-family:system-ui, -apple-system, Segoe UI, Roboto, Arial; display:flex; align-items:center; justify-content:center; }
+    .frame{ width:min(100vw, 940px) }
+    header{display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 6px}
+    h1{margin:0; font-size:clamp(18px, 2.6vw, 26px)}
+    .btn{border:1px solid #274157; background:#0e1620; color:var(--fg); padding:8px 12px; border-radius:10px; cursor:pointer; font-weight:600}
+    .btn:hover{background:#142538}
+    canvas{width:100%; height:auto; background:#000; border-radius:14px; box-shadow:0 8px 30px rgba(0,0,0,.45), inset 0 0 0 2px #152433}
+    .hud{display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding:8px 2px; font-size:14px}
+    .pill{background:#0e1620; border:1px solid #274157; padding:6px 10px; border-radius:999px}
+    .overlay{position:absolute; inset:0; display:none; align-items:center; justify-content:center}
+    .card{max-width:700px; width:90%; background:#0b1521; border:1px solid #274157; border-radius:16px; padding:16px; box-shadow:0 12px 40px rgba(0,0,0,.45)}
+    .card h2{margin:0 0 8px}
+    .kbd{background:#0d1520;border:1px solid #22364b; padding:2px 6px; border-radius:6px; font-family:ui-monospace, Menlo, Consolas}
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <header>
+      <h1>🕹️ Duelo das Sinapses — Faleiro x Xandão</h1>
+      <div>
+        <button id="btnReset" class="btn">Reiniciar</button>
+        <button id="btnMute" class="btn" aria-pressed="false">🔊 Som</button>
+      </div>
+    </header>
+    <div style="position:relative">
+      <canvas id="game" width="900" height="600"></canvas>
+      <div id="start" class="overlay" style="display:flex">
+        <div class="card">
+          <h2>Começar duelo</h2>
+          <p>Controles: <span class="kbd">←</span> <span class="kbd">→</span> mover • <span class="kbd">Espaço</span> atirar • <span class="kbd">P</span> pausar.</p>
+          <button id="btnStart" class="btn">Iniciar</button>
+        </div>
+      </div>
+      <div id="pause" class="overlay">
+        <div class="card"><h2>⏸️ Pausado</h2><p>Pressione <span class="kbd">P</span> para continuar.</p></div>
+      </div>
+      <div id="gameover" class="overlay">
+        <div class="card">
+          <h2 id="overTitle">Fim de jogo</h2>
+          <p id="overDesc">—</p>
+          <button id="btnAgain" class="btn">Jogar de novo</button>
+        </div>
+      </div>
+    </div>
+    <div class="hud">
+      <div>
+        <span class="pill">Faleiro HP: <strong id="hpPlayer">5</strong></span>
+        <span class="pill">Xandão HP: <strong id="hpEnemy">20</strong></span>
+      </div>
+      <div>
+        <span class="pill">Pontos: <strong id="score">0</strong></span>
+        <span class="pill">Nível: <strong id="level">1</strong></span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  // ===== Carrega imagens de assets/img =====
+  const IMG_FALEIRO = new Image();
+  const IMG_XANDAO  = new Image();
+  IMG_FALEIRO.src = "./assets/img/faleiro-face.png";
+  IMG_XANDAO.src  = "./assets/img/xandao-face.png";
+
+  // ===== Áudio: carrega de assets/audio =====
+  const SFX = {
+    start: new Audio("./assets/audio/start.wav"),
+    shot: new Audio("./assets/audio/shot.wav"),
+    enemyShot: new Audio("./assets/audio/enemy_shot.wav"),
+    hit: new Audio("./assets/audio/hit.wav"),
+    explode: new Audio("./assets/audio/explode.wav")
+  };
+  Object.values(SFX).forEach(a => { a.preload = "auto"; a.volume = 0.6; });
+
+  let muted = false;
+  function play(a){ if(!muted){ try{ a.currentTime = 0; a.play(); }catch(e){} } }
+
+  // ===== Setup =====
+  const canvas = document.getElementById('game');
+  const c = canvas.getContext('2d');
+  const startEl = document.getElementById('start');
+  const pauseEl = document.getElementById('pause');
+  const overEl = document.getElementById('gameover');
+  const overTitle = document.getElementById('overTitle');
+  const overDesc = document.getElementById('overDesc');
+  const hpPlayerEl = document.getElementById('hpPlayer');
+  const hpEnemyEl = document.getElementById('hpEnemy');
+  const scoreEl = document.getElementById('score');
+  const levelEl = document.getElementById('level');
+
+  const state = { running:false, paused:false, level:1, score:0 };
+
+  const player = { x: canvas.width/2, y: canvas.height-70, w:28, h:36, speed:420, hp:5, lastShot:0, cd:200 };
+  const enemy  = { x: canvas.width/2, y: 90, w:36, h:44, vx:160, hp:20, lastShot:0, cd:700 };
+
+  const keys = { left:false, right:false, fire:false };
+  const bullets = []; // player
+  const eBullets = []; // enemy
+  const parts = [];
+
+  function drawFace(img, x, y, r){
+    c.save(); c.beginPath(); c.arc(x, y, r, 0, Math.PI*2); c.closePath(); c.clip();
+    if(img && img.complete && img.naturalWidth>0){ c.drawImage(img, x-r, y-r, r*2, r*2); }
+    else { c.fillStyle = '#cbd5e1'; c.fillRect(x-r, y-r, r*2, r*2); }
+    c.restore();
+  }
+
+  function drawFaleiro(x,y){ drawFace(IMG_FALEIRO, x, y-10, 14); c.fillStyle='#0b0f14'; c.fillRect(x-14, y-2, 28, 3); c.fillStyle='#9ec9ff'; c.fillRect(x-18, y+8, 36, 28); }
+  function drawXandao(x,y){ drawFace(IMG_XANDAO, x, y-12, 16); c.fillStyle='#6f8a9b'; c.fillRect(x-20, y+6, 40, 30); c.fillStyle='#b5ecff'; c.fillRect(x+18, y, 18, 6); c.fillStyle='#79d4ff'; c.fillRect(x+34, y+1, 8, 4); }
+
+  function spawnParts(x,y,color){ for(let i=0;i<16;i++){ parts.push({x,y, vx:(Math.random()*2-1)*150, vy:(Math.random()*-1)*150, life:500+Math.random()*400, color}); } }
+
+  function shootPlayer(){ const now=performance.now(); if(now-player.lastShot < player.cd) return; player.lastShot=now; bullets.push({x:player.x, y:player.y-24, vy:-560, r:5}); play(SFX.shot); }
+  function shootEnemy(){ const now=performance.now(); if(now-enemy.lastShot < enemy.cd) return; enemy.lastShot=now; eBullets.push({x:enemy.x, y:enemy.y+24, vy: 260 + state.level*20, r:5}); play(SFX.enemyShot); }
+
+  function update(dt, now){
+    const dir = (keys.left?-1:0) + (keys.right?1:0); player.x = Math.max(24, Math.min(player.x + dir*player.speed*dt, canvas.width-24)); if(keys.fire) shootPlayer();
+    enemy.x += enemy.vx*dt; if(enemy.x<40||enemy.x>canvas.width-40) enemy.vx*=-1; if(Math.random()<0.006+state.level*0.0008) shootEnemy();
+    bullets.forEach(b=> b.y += b.vy*dt); eBullets.forEach(b=> b.y += b.vy*dt);
+    for(let i=bullets.length-1;i>=0;i--){ const b=bullets[i]; if(Math.abs(b.x-enemy.x)<(enemy.w/2 + b.r) && Math.abs(b.y-enemy.y)<(enemy.h/2 + b.r)){ bullets.splice(i,1); enemy.hp--; spawnParts(b.x,b.y,'#ffd16b'); play(SFX.hit); state.score+=5; if(enemy.hp<=0){ win(); return; } } }
+    for(let i=eBullets.length-1;i>=0;i--){ const b=eBullets[i]; if(Math.abs(b.x-player.x)<(player.w/2 + b.r) && Math.abs(b.y-player.y)<(player.h/2 + b.r)){ eBullets.splice(i,1); player.hp--; spawnParts(player.x,player.y,'#ff6b6b'); play(SFX.explode); if(player.hp<=0){ lose(); return; } } }
+    parts.forEach(p=>{ p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=380*dt; p.life-=dt*1000; });
+    for(let i=parts.length-1;i>=0;i--) if(parts[i].life<=0) parts.splice(i,1);
+    if(state.score>0 && state.score % 100 === 0){ state.level++; }
+    hpPlayerEl.textContent = player.hp; hpEnemyEl.textContent = enemy.hp; scoreEl.textContent = state.score; levelEl.textContent = state.level;
+  }
+
+  function draw(){
+    c.fillStyle='#000'; c.fillRect(0,0,canvas.width,canvas.height);
+    for(let i=0;i<40;i++){ c.fillStyle = `rgba(255,255,255,${0.05+((i%7)/20)})`; c.fillRect((i*97)%canvas.width, (i*53 + (performance.now()/40))%canvas.height, 2, 2); }
+    drawFaleiro(player.x, player.y); drawXandao(enemy.x, enemy.y);
+    c.fillStyle='#aaf0a5'; bullets.forEach(b=>{ c.beginPath(); c.arc(b.x,b.y,5,0,Math.PI*2); c.fill(); });
+    c.fillStyle='#ff6b6b'; eBullets.forEach(b=>{ c.fillRect(b.x-2,b.y-6,4,12); });
+    parts.forEach(p=>{ c.fillStyle=p.color; c.fillRect(p.x,p.y,2,2); });
+  }
+
+  let last=performance.now(); function loop(now){ const dt=(now-last)/1000; last=now; if(state.running && !state.paused){ update(dt, now); } draw(); requestAnimationFrame(loop); }
+  function win(){ state.running=false; overTitle.textContent='🏆 Você venceu!'; overDesc.textContent=`Pontuação ${state.score}`; overEl.style.display='flex'; }
+  function lose(){ state.running=false; overTitle.textContent='💀 Game Over'; overDesc.textContent=`Pontuação ${state.score}`; overEl.style.display='flex'; }
+
+  window.addEventListener('keydown', (e)=>{ if(e.repeat) return; if(e.code==='ArrowLeft'||e.code==='KeyA') keys.left=true; if(e.code==='ArrowRight'||e.code==='KeyD') keys.right=true; if(e.code==='Space'){ keys.fire=true; e.preventDefault(); } if(e.code==='KeyP'){ togglePause(); } });
+  window.addEventListener('keyup', (e)=>{ if(e.code==='ArrowLeft'||e.code==='KeyA') keys.left=false; if(e.code==='ArrowRight'||e.code==='KeyD') keys.right=false; if(e.code==='Space') keys.fire=false; });
+  document.getElementById('btnStart').addEventListener('click', ()=>{ startEl.style.display='none'; startGame(); play(SFX.start); });
+  document.getElementById('btnAgain').addEventListener('click', ()=>{ overEl.style.display='none'; startGame(); });
+  document.getElementById('btnReset').addEventListener('click', ()=>{ startEl.style.display='flex'; state.running=false; });
+  document.getElementById('btnMute').addEventListener('click', ()=>{
+    muted = !muted;
+    document.getElementById('btnMute').textContent = muted ? '🔇 Sem som' : '🔊 Som';
+  });
+
+  function togglePause(){ if(!state.running) return; state.paused=!state.paused; pauseEl.style.display = state.paused? 'flex':'none'; }
+  function startGame(){ state.running=true; state.paused=false; overEl.style.display='none'; player.x=canvas.width/2; player.hp=5; enemy.x=canvas.width/2; enemy.hp=20; state.level=1; state.score=0; bullets.length=0; eBullets.length=0; parts.length=0; }
+  requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
